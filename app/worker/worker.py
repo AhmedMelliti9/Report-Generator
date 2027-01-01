@@ -38,15 +38,25 @@ def process_one_job(repository: Optional[JobRepository] = None) -> bool:
 def check_stalled_jobs(
     repository: Optional[JobRepository] = None,
     threshold_minutes: int = 10,
+    reason: str = "Job stalled: exceeded processing timeout",
 ) -> int:
     """Mark any stalled processing jobs as failed and trigger retry/dead-letter."""
     repo = repository or JobRepository()
     stalled = repo.get_stalled_jobs(threshold_minutes=threshold_minutes)
     for stalled_job in stalled:
-        logger.warning("Marking stalled job %s as failed", stalled_job.id)
-        repo.mark_failed(stalled_job.id, "Job stalled: exceeded processing timeout")
+        logger.warning("Marking stalled job %s as failed (%s)", stalled_job.id, reason)
+        repo.mark_failed(stalled_job.id, reason)
         repo.increment_retry(stalled_job.id)
     return len(stalled)
+
+
+def recover_stalled_jobs_on_startup(repository: Optional[JobRepository] = None) -> int:
+    """Recover any jobs left in 'processing' state from a previous worker run."""
+    return check_stalled_jobs(
+        repository=repository,
+        threshold_minutes=0,
+        reason="Job stalled: worker restarted while processing",
+    )
 
 
 def run_worker(
@@ -56,6 +66,13 @@ def run_worker(
     """Continuously poll PostgreSQL for pending jobs and process them."""
     repo = JobRepository()
     logger.info("Background worker started")
+
+    try:
+        recovered = recover_stalled_jobs_on_startup(repo)
+        if recovered:
+            logger.warning("Recovered %d stalled job(s) on worker startup", recovered)
+    except Exception as exc:
+        logger.error("Startup stall recovery failed (will continue): %s", exc)
 
     while not (stop_event is not None and stop_event.is_set()):
         try:

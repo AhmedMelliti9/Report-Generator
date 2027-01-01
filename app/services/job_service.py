@@ -5,9 +5,22 @@ from pathlib import Path
 from typing import Optional
 from uuid import UUID
 
+import psycopg2
+
 from app.models.job import Job, JobStatus, ReportType
 from app.repositories.job_repository import JobRepository
 from app.services.report_generator import get_reports_dir
+
+
+def make_idempotency_key(report_type: ReportType | str, week_start_date: date | str) -> str:
+    """Build a deterministic idempotency key for a report type and week (FR-07, NFR-04)."""
+    rt = report_type.value if isinstance(report_type, ReportType) else str(report_type)
+    week_str = (
+        week_start_date.isoformat()
+        if isinstance(week_start_date, date)
+        else str(week_start_date)
+    )
+    return f"{rt}:{week_str}"
 
 
 class JobNotFoundError(LookupError):
@@ -29,10 +42,24 @@ class JobService:
         self.repository = repository or JobRepository()
 
     def submit_job(self, report_type: ReportType, week_start_date: date) -> tuple[Job, bool]:
-        """Submit a new report generation job. Returns (job, created)."""
-        idempotency_key = f"{report_type.value}:{week_start_date.isoformat()}"
-        job = self.repository.create(report_type, week_start_date, idempotency_key)
-        return job, True
+        """
+        Submit a report generation job with idempotency deduplication.
+        Returns (job, True) if newly created, or (existing_job, False) if duplicate.
+        """
+        idempotency_key = make_idempotency_key(report_type, week_start_date)
+        existing = self.repository.get_by_idempotency_key(idempotency_key)
+        if existing is not None:
+            return existing, False
+
+        try:
+            job = self.repository.create(report_type, week_start_date, idempotency_key)
+            return job, True
+        except psycopg2.IntegrityError:
+            # Handle concurrent duplicate submission race condition
+            existing = self.repository.get_by_idempotency_key(idempotency_key)
+            if existing is not None:
+                return existing, False
+            raise
 
     def get_job(self, job_id: UUID) -> Job:
         """Fetch a job by ID or raise JobNotFoundError."""

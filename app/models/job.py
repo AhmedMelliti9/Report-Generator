@@ -16,22 +16,32 @@ class ReportType(str, Enum):
     CUSTOMER_BEHAVIOR = "customer_behavior"
 
 
+class JobPriority(str, Enum):
+    """Supported job priorities (high processed before normal/low)."""
+
+    HIGH = "high"
+    NORMAL = "normal"
+    LOW = "low"
+
+
 class JobStatus(str, Enum):
-    """Allowed states in the job state machine (FR-04, FR-10)."""
+    """Allowed states in the job state machine (FR-04, FR-10, plus cancellation)."""
 
     PENDING = "pending"
     PROCESSING = "processing"
     COMPLETED = "completed"
     FAILED = "failed"
     DEAD = "dead"
+    CANCELLED = "cancelled"
 
 
 VALID_TRANSITIONS: dict[JobStatus, set[JobStatus]] = {
-    JobStatus.PENDING: {JobStatus.PROCESSING},
-    JobStatus.PROCESSING: {JobStatus.COMPLETED, JobStatus.FAILED},
-    JobStatus.FAILED: {JobStatus.PENDING, JobStatus.DEAD},
+    JobStatus.PENDING: {JobStatus.PROCESSING, JobStatus.CANCELLED},
+    JobStatus.PROCESSING: {JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELLED},
+    JobStatus.FAILED: {JobStatus.PENDING, JobStatus.DEAD, JobStatus.CANCELLED},
     JobStatus.COMPLETED: set(),
     JobStatus.DEAD: set(),
+    JobStatus.CANCELLED: set(),
 }
 
 
@@ -63,6 +73,7 @@ class Job(BaseModel):
     idempotency_key: str
     report_type: ReportType
     week_start_date: date
+    priority: JobPriority = JobPriority.NORMAL
     status: JobStatus
     retry_count: int = 0
     max_retries: int = 3
@@ -79,6 +90,7 @@ class JobCreateRequest(BaseModel):
 
     report_type: ReportType
     week_start_date: date
+    priority: JobPriority = JobPriority.NORMAL
 
 
 class JobResponse(BaseModel):
@@ -88,6 +100,7 @@ class JobResponse(BaseModel):
     idempotency_key: str
     report_type: ReportType
     week_start_date: date
+    priority: JobPriority
     status: JobStatus
     retry_count: int
     max_retries: int
@@ -97,8 +110,19 @@ class JobResponse(BaseModel):
     updated_at: datetime
     started_at: Optional[datetime] = None
     completed_at: Optional[datetime] = None
+    estimated_completion_at: Optional[datetime] = None
+    average_processing_seconds: Optional[float] = None
 
     @classmethod
-    def from_job(cls, job: Job) -> "JobResponse":
+    def from_job(
+        cls,
+        job: Job,
+        estimated_completion_at: Optional[datetime] = None,
+        average_processing_seconds: Optional[float] = None,
+    ) -> "JobResponse":
         """Convert a domain Job into an API JobResponse."""
-        return cls(**job.model_dump())
+        return cls(
+            **job.model_dump(),
+            estimated_completion_at=estimated_completion_at,
+            average_processing_seconds=average_processing_seconds,
+        )

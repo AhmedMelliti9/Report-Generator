@@ -1,0 +1,314 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Report Generator — Job Dashboard</title>
+  <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+  <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --card: #1e293b;
+      --border: #334155;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #3b82f6;
+      --accent-hover: #2563eb;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 24px;
+    }
+    .container { max-width: 1100px; margin: 0 auto; }
+    h1 { margin: 0 0 6px; font-size: 1.6rem; }
+    .subtitle { color: var(--muted); margin: 0 0 20px; font-size: 0.92rem; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 18px;
+      margin-bottom: 20px;
+    }
+    .form-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      align-items: flex-end;
+    }
+    label {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      font-size: 0.85rem;
+      color: var(--muted);
+    }
+    select, input, button {
+      font: inherit;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      padding: 8px 12px;
+      background: #0f172a;
+      color: var(--text);
+    }
+    button {
+      background: var(--accent);
+      border-color: var(--accent);
+      cursor: pointer;
+      font-weight: 600;
+    }
+    button:hover { background: var(--accent-hover); }
+    button.secondary {
+      background: transparent;
+      border-color: var(--border);
+      color: var(--text);
+      padding: 5px 10px;
+      font-size: 0.82rem;
+    }
+    button.danger {
+      background: #991b1b;
+      border-color: #991b1b;
+      padding: 5px 10px;
+      font-size: 0.82rem;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.9rem;
+    }
+    th, td {
+      text-align: left;
+      padding: 10px 8px;
+      border-bottom: 1px solid var(--border);
+    }
+    th { color: var(--muted); font-weight: 600; font-size: 0.8rem; text-transform: uppercase; }
+    .badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      font-weight: 600;
+      text-transform: uppercase;
+    }
+    .status-pending { background: #334155; color: #e2e8f0; }
+    .status-processing { background: #1d4ed8; color: #dbeafe; }
+    .status-completed { background: #15803d; color: #dcfce7; }
+    .status-failed { background: #b45309; color: #fef3c7; }
+    .status-dead { background: #7f1d1d; color: #fee2e2; }
+    .status-cancelled { background: #475569; color: #cbd5e1; }
+    .prio-high { background: #991b1b; color: #fee2e2; }
+    .prio-normal { background: #1e40af; color: #dbeafe; }
+    .prio-low { background: #334155; color: #cbd5e1; }
+    .actions { display: flex; gap: 6px; flex-wrap: wrap; }
+    .toolbar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 12px;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .msg {
+      margin-top: 10px;
+      font-size: 0.88rem;
+      color: #93c5fd;
+    }
+    .error { color: #fca5a5; }
+    code { color: #cbd5e1; font-size: 0.82rem; }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+  <script>
+    const e = React.createElement;
+
+    function formatEta(isoString) {
+      if (!isoString) return "—";
+      const target = new Date(isoString);
+      const diffSec = Math.max(0, Math.round((target.getTime() - Date.now()) / 1000));
+      return `${target.toLocaleTimeString()} (~${diffSec}s)`;
+    }
+
+    function App() {
+      const [jobs, setJobs] = React.useState([]);
+      const [statusFilter, setStatusFilter] = React.useState("");
+      const [reportType, setReportType] = React.useState("weekly_sales");
+      const [weekStartDate, setWeekStartDate] = React.useState("2024-01-08");
+      const [priority, setPriority] = React.useState("normal");
+      const [message, setMessage] = React.useState(null);
+      const [isError, setIsError] = React.useState(false);
+
+      const fetchJobs = React.useCallback(async () => {
+        try {
+          const url = statusFilter ? `/reports?status=${encodeURIComponent(statusFilter)}` : "/reports";
+          const res = await fetch(url);
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const data = await res.json();
+          setJobs(data);
+        } catch (err) {
+          console.error("Failed to fetch jobs:", err);
+        }
+      }, [statusFilter]);
+
+      React.useEffect(() => {
+        fetchJobs();
+        const timer = setInterval(fetchJobs, 2000);
+        return () => clearInterval(timer);
+      }, [fetchJobs]);
+
+      async function handleSubmit(ev) {
+        ev.preventDefault();
+        setMessage(null);
+        setIsError(false);
+        try {
+          const res = await fetch("/reports", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              report_type: reportType,
+              week_start_date: weekStartDate,
+              priority: priority,
+            }),
+          });
+          const data = await res.json();
+          if (!res.ok) {
+            setIsError(true);
+            setMessage(data.detail || "Failed to submit job");
+            return;
+          }
+          setMessage(
+            res.status === 200
+              ? `Duplicate detected — returned existing job ${data.id}`
+              : `Submitted job ${data.id} (${data.priority} priority)`
+          );
+          fetchJobs();
+        } catch (err) {
+          setIsError(true);
+          setMessage(String(err));
+        }
+      }
+
+      async function handleAction(jobId, action) {
+        setMessage(null);
+        setIsError(false);
+        const res = await fetch(`/reports/${jobId}/${action}`, { method: "POST" });
+        const data = await res.json();
+        if (!res.ok) {
+          setIsError(true);
+          setMessage(data.detail || `Failed to ${action} job`);
+        } else {
+          setMessage(`Job ${jobId.slice(0, 8)}… → ${data.status}`);
+        }
+        fetchJobs();
+      }
+
+      return e("div", { className: "container" },
+        e("h1", null, "Report Generator"),
+        e("p", { className: "subtitle" }, "Background job queue with priority scheduling, cancellation, ETA, and live 2s polling"),
+
+        e("div", { className: "card" },
+          e("form", { onSubmit: handleSubmit, className: "form-row" },
+            e("label", null, "Report Type",
+              e("select", { value: reportType, onChange: (ev) => setReportType(ev.target.value) },
+                e("option", { value: "weekly_sales" }, "weekly_sales"),
+                e("option", { value: "inventory_summary" }, "inventory_summary"),
+                e("option", { value: "customer_behavior" }, "customer_behavior")
+              )
+            ),
+            e("label", null, "Week Start Date",
+              e("input", {
+                type: "date",
+                value: weekStartDate,
+                onChange: (ev) => setWeekStartDate(ev.target.value),
+                required: true,
+              })
+            ),
+            e("label", null, "Priority",
+              e("select", { value: priority, onChange: (ev) => setPriority(ev.target.value) },
+                e("option", { value: "high" }, "high"),
+                e("option", { value: "normal" }, "normal"),
+                e("option", { value: "low" }, "low")
+              )
+            ),
+            e("button", { type: "submit" }, "Generate Report")
+          ),
+          message && e("div", { className: `msg ${isError ? "error" : ""}` }, message)
+        ),
+
+        e("div", { className: "card" },
+          e("div", { className: "toolbar" },
+            e("strong", null, `Jobs (${jobs.length})`),
+            e("label", { style: { flexDirection: "row", alignItems: "center", gap: "8px" } },
+              "Filter:",
+              e("select", { value: statusFilter, onChange: (ev) => setStatusFilter(ev.target.value) },
+                e("option", { value: "" }, "All statuses"),
+                e("option", { value: "pending" }, "pending"),
+                e("option", { value: "processing" }, "processing"),
+                e("option", { value: "completed" }, "completed"),
+                e("option", { value: "failed" }, "failed"),
+                e("option", { value: "dead" }, "dead"),
+                e("option", { value: "cancelled" }, "cancelled")
+              )
+            )
+          ),
+          e("table", null,
+            e("thead", null,
+              e("tr", null,
+                e("th", null, "ID"),
+                e("th", null, "Report"),
+                e("th", null, "Week"),
+                e("th", null, "Priority"),
+                e("th", null, "Status"),
+                e("th", null, "Retries"),
+                e("th", null, "Est. Completion"),
+                e("th", null, "Actions")
+              )
+            ),
+            e("tbody", null,
+              jobs.length === 0
+                ? e("tr", null, e("td", { colSpan: 8, style: { color: "#94a3b8" } }, "No jobs found."))
+                : jobs.map((job) =>
+                    e("tr", { key: job.id },
+                      e("td", null, e("code", null, job.id.slice(0, 8))),
+                      e("td", null, job.report_type),
+                      e("td", null, job.week_start_date),
+                      e("td", null, e("span", { className: `badge prio-${job.priority}` }, job.priority)),
+                      e("td", null, e("span", { className: `badge status-${job.status}` }, job.status)),
+                      e("td", null, `${job.retry_count}/${job.max_retries}`),
+                      e("td", null, formatEta(job.estimated_completion_at)),
+                      e("td", null,
+                        e("div", { className: "actions" },
+                          job.status === "completed" &&
+                            e("a", { href: `/reports/${job.id}/download` },
+                              e("button", { type: "button", className: "secondary" }, "Download")
+                            ),
+                          job.status === "failed" &&
+                            e("button", {
+                              type: "button",
+                              className: "secondary",
+                              onClick: () => handleAction(job.id, "retry"),
+                            }, "Retry"),
+                          ["pending", "processing", "failed"].includes(job.status) &&
+                            e("button", {
+                              type: "button",
+                              className: "danger",
+                              onClick: () => handleAction(job.id, "cancel"),
+                            }, "Cancel")
+                        )
+                      )
+                    )
+                  )
+            )
+          )
+        )
+      );
+    }
+
+    ReactDOM.createRoot(document.getElementById("root")).render(e(App));
+  </script>
+</body>
+</html>

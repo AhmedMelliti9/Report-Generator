@@ -61,3 +61,17 @@ def verify_connection() -> bool:
             cur.execute("SELECT 1;")
             cur.fetchone()
     return True
+
+
+def apply_migrations() -> None:
+    """Apply idempotent schema updates for existing database volumes."""
+    with db_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                ALTER TABLE jobs
+                    ADD COLUMN IF NOT EXISTS priority TEXT NOT NULL DEFAULT 'normal';
+                CREATE INDEX IF NOT EXISTS idx_jobs_priority_created_at
+                    ON jobs(priority, created_at);
+                """
+            )

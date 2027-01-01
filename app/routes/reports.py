@@ -31,10 +31,14 @@ def get_job_service() -> JobService:
 def submit_report(payload: JobCreateRequest, response: Response) -> JobResponse:
     """Submit a report generation job (returns 202 for new job, 200 if duplicate)."""
     service = get_job_service()
-    job, created = service.submit_job(payload.report_type, payload.week_start_date)
+    job, created = service.submit_job(
+        payload.report_type,
+        payload.week_start_date,
+        priority=payload.priority,
+    )
     if not created:
         response.status_code = status.HTTP_200_OK
-    return JobResponse.from_job(job)
+    return service.build_job_response(job)
 
 
 @router.get("", response_model=list[JobResponse])
@@ -44,7 +48,7 @@ def list_reports(
     """List all report jobs, optionally filtered by status."""
     service = get_job_service()
     jobs = service.list_jobs(status=job_status)
-    return [JobResponse.from_job(job) for job in jobs]
+    return [service.build_job_response(job) for job in jobs]
 
 
 @router.get("/dead-letter", response_model=list[JobResponse])
@@ -52,7 +56,7 @@ def list_dead_letter_reports() -> list[JobResponse]:
     """List all jobs that have exceeded max retries and moved to dead-letter."""
     service = get_job_service()
     jobs = service.get_dead_letter_jobs()
-    return [JobResponse.from_job(job) for job in jobs]
+    return [service.build_job_response(job) for job in jobs]
 
 
 @router.get("/{job_id}", response_model=JobResponse)
@@ -63,7 +67,7 @@ def get_report_status(job_id: UUID) -> JobResponse:
         job = service.get_job(job_id)
     except JobNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
-    return JobResponse.from_job(job)
+    return service.build_job_response(job)
 
 
 @router.get("/{job_id}/download")
@@ -94,4 +98,17 @@ def retry_report(job_id: UUID) -> JobResponse:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except InvalidStateTransitionError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-    return JobResponse.from_job(job)
+    return service.build_job_response(job)
+
+
+@router.post("/{job_id}/cancel", response_model=JobResponse)
+def cancel_report(job_id: UUID) -> JobResponse:
+    """Cancel a pending, processing, or failed report job."""
+    service = get_job_service()
+    try:
+        job = service.cancel_job(job_id)
+    except JobNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except InvalidStateTransitionError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    return service.build_job_response(job)

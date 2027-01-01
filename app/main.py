@@ -2,10 +2,12 @@
 
 import logging
 import threading
+from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse
 
-from app.db import verify_connection
+from app.db import apply_migrations, verify_connection
 from app.routes.reports import router as reports_router
 from app.worker.worker import run_worker
 
@@ -17,12 +19,24 @@ logging.basicConfig(
 app = FastAPI(title="Report Generator", version="0.1.0")
 app.include_router(reports_router)
 
+STATIC_INDEX = Path(__file__).resolve().parent / "static" / "index.html"
+
 
 @app.on_event("startup")
 def start_worker() -> None:
-    """Start the background worker thread on application startup."""
+    """Ensure schema migrations are applied and start the background worker thread."""
+    try:
+        apply_migrations()
+    except Exception as exc:
+        logging.getLogger(__name__).warning("Migration check on startup failed: %s", exc)
     thread = threading.Thread(target=run_worker, daemon=True)
     thread.start()
+
+
+@app.get("/", include_in_schema=False)
+def serve_ui() -> FileResponse:
+    """Serve the React job dashboard."""
+    return FileResponse(STATIC_INDEX)
 
 
 @app.get("/health")

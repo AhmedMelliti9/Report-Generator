@@ -5,6 +5,7 @@ import threading
 import time
 from typing import Optional
 
+from app.models.job import InvalidStateTransitionError, JobStatus
 from app.repositories.job_repository import JobRepository
 from app.services import report_generator
 
@@ -25,10 +26,20 @@ def process_one_job(repository: Optional[JobRepository] = None) -> bool:
 
     try:
         result_path = report_generator.generate_report(job.report_type, job.week_start_date)
+        latest = repo.get_by_id(job.id)
+        if latest is not None and latest.status == JobStatus.CANCELLED:
+            logger.info("Job %s was cancelled during processing; skipping completion", job.id)
+            return True
         repo.mark_completed(job.id, result_path)
         logger.info("Job %s completed: %s", job.id, result_path)
+    except InvalidStateTransitionError as exc:
+        logger.info("Job %s state transition skipped: %s", job.id, exc)
     except Exception as exc:
         logger.error("Job %s failed: %s", job.id, exc)
+        latest = repo.get_by_id(job.id)
+        if latest is not None and latest.status == JobStatus.CANCELLED:
+            logger.info("Job %s was cancelled during processing; skipping failure/retry", job.id)
+            return True
         repo.mark_failed(job.id, str(exc))
         repo.increment_retry(job.id)
 

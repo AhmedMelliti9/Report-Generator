@@ -9,6 +9,7 @@ from app.db import db_connection
 from app.models.job import (
     InvalidStateTransitionError,
     Job,
+    JobPriority,
     JobStatus,
     ReportType,
     validate_transition,
@@ -49,22 +50,24 @@ class JobRepository:
         report_type: ReportType | str,
         week_start_date: date | str,
         idempotency_key: str,
+        priority: JobPriority | str = JobPriority.NORMAL,
     ) -> Job:
         """Insert a new job in 'pending' state and return it."""
         rt = report_type.value if isinstance(report_type, ReportType) else report_type
+        prio = priority.value if isinstance(priority, JobPriority) else priority
         with db_connection() as conn:
             with conn.cursor() as cur:
                 cur.execute(
                     """
-                    INSERT INTO jobs (idempotency_key, report_type, week_start_date, status)
-                    VALUES (%s, %s, %s, 'pending')
+                    INSERT INTO jobs (idempotency_key, report_type, week_start_date, priority, status)
+                    VALUES (%s, %s, %s, %s, 'pending')
                     RETURNING *;
                     """,
-                    (idempotency_key, rt, week_start_date),
+                    (idempotency_key, rt, week_start_date, prio),
                 )
                 row = cur.fetchone()
         job = self._row_to_job(row)
-        _log_transition(job.id, None, JobStatus.PENDING, "Job created")
+        _log_transition(job.id, None, JobStatus.PENDING, f"Job created (priority={prio})")
         return job
 
     def get_by_id(self, job_id: UUID | str) -> Optional[Job]:
@@ -98,7 +101,7 @@ class JobRepository:
         return [self._row_to_job(row) for row in rows]
 
     def claim_pending_job(self) -> Optional[Job]:
-        """Atomically claim one pending job using FOR UPDATE SKIP LOCKED."""
+        """Atomically claim one pending job using FOR UPDATE SKIP LOCKED (highest priority first)."""
         with db_connection() as conn:
             with conn.cursor() as cur:
                 cur.execute(
@@ -108,7 +111,14 @@ class JobRepository:
                     WHERE id = (
                         SELECT id FROM jobs
                         WHERE status = 'pending'
-                        ORDER BY created_at ASC
+                        ORDER BY
+                            CASE priority
+                                WHEN 'high' THEN 0
+                                WHEN 'normal' THEN 1
+                                WHEN 'low' THEN 2
+                                ELSE 3
+                            END ASC,
+                            created_at ASC
                         FOR UPDATE SKIP LOCKED
                         LIMIT 1
                     )
@@ -295,3 +305,100 @@ class JobRepository:
     def get_dead_letter_jobs(self) -> list[Job]:
         """Return all jobs in the 'dead' state."""
         return self.list_jobs(status=JobStatus.DEAD)
+
+    def cancel_job(self, job_id: UUID | str) -> Job:
+        """Cancel a pending, processing, or failed job."""
+        with db_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT status FROM jobs WHERE id = %s FOR UPDATE;",
+                    (str(job_id),),
+                )
+                current = cur.fetchone()
+                if not current:
+                    raise ValueError(f"Job {job_id} not found")
+
+                current_status = JobStatus(current["status"])
+                validate_transition(current_status, JobStatus.CANCELLED)
+
+                cur.execute(
+                    """
+                    UPDATE jobs
+                    SET status = 'cancelled',
+                        updated_at = NOW()
+                    WHERE id = %s
+                    RETURNING *;
+                    """,
+                    (str(job_id),),
+                )
+                row = cur.fetchone()
+        job = self._row_to_job(row)
+        _log_transition(job.id, current_status, JobStatus.CANCELLED, "Job cancelled by user")
+        return job
+
+    def get_average_processing_seconds(
+        self,
+        report_type: Optional[ReportType] = None,
+    ) -> Optional[float]:
+        """Return average processing duration in seconds from completed jobs."""
+        with db_connection() as conn:
+            with conn.cursor() as cur:
+                if report_type is not None:
+                    cur.execute(
+                        """
+                        SELECT AVG(EXTRACT(EPOCH FROM (completed_at - started_at))) AS avg_secs
+                        FROM jobs
+                        WHERE status = 'completed'
+                          AND report_type = %s
+                          AND started_at IS NOT NULL
+                          AND completed_at IS NOT NULL;
+                        """,
+                        (report_type.value,),
+                    )
+                    row = cur.fetchone()
+                    if row and row["avg_secs"] is not None:
+                        return float(row["avg_secs"])
+
+                cur.execute(
+                    """
+                    SELECT AVG(EXTRACT(EPOCH FROM (completed_at - started_at))) AS avg_secs
+                    FROM jobs
+                    WHERE status = 'completed'
+                      AND started_at IS NOT NULL
+                      AND completed_at IS NOT NULL;
+                    """
+                )
+                row = cur.fetchone()
+        if row and row["avg_secs"] is not None:
+            return float(row["avg_secs"])
+        return None
+
+    def count_jobs_ahead(self, job: Job) -> int:
+        """Count active jobs (processing or higher-priority/earlier pending) ahead of `job`."""
+        with db_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT COUNT(*) AS ahead
+                    FROM jobs
+                    WHERE id <> %s
+                      AND (
+                        status = 'processing'
+                        OR (
+                            status = 'pending'
+                            AND (
+                                CASE priority WHEN 'high' THEN 0 WHEN 'normal' THEN 1 WHEN 'low' THEN 2 ELSE 3 END
+                                <
+                                CASE %s WHEN 'high' THEN 0 WHEN 'normal' THEN 1 WHEN 'low' THEN 2 ELSE 3 END
+                                OR (
+                                    priority = %s
+                                    AND created_at < %s
+                                )
+                            )
+                        )
+                      );
+                    """,
+                    (str(job.id), job.priority.value, job.priority.value, job.created_at),
+                )
+                row = cur.fetchone()
+        return int(row["ahead"]) if row else 0

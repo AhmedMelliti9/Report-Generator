@@ -197,3 +197,80 @@ def test_report_generator_success_and_failure(tmp_path: Path) -> None:
         ):
             with pytest.raises(ReportGenerationError):
                 generate_report("weekly_sales", "2024-01-08")
+
+
+def test_react_ui_served_at_root(client: TestClient) -> None:
+    """GET / serves the React job dashboard HTML."""
+    res = client.get("/")
+    assert res.status_code == 200
+    assert "Report Generator" in res.text
+    assert "ReactDOM" in res.text
+
+
+def test_cancel_job_endpoint_and_invalid_cancellations(
+    client: TestClient,
+    repository: JobRepository,
+) -> None:
+    """Pending jobs can be cancelled; completed/cancelled jobs cannot be cancelled or retried."""
+    create_res = client.post(
+        "/reports",
+        json={"report_type": "weekly_sales", "week_start_date": "2024-04-01"},
+    )
+    assert create_res.status_code == 202
+    job_id = create_res.json()["id"]
+
+    cancel_res = client.post(f"/reports/{job_id}/cancel")
+    assert cancel_res.status_code == 200
+    assert cancel_res.json()["status"] == "cancelled"
+
+    # Cannot cancel again or retry a cancelled job
+    assert client.post(f"/reports/{job_id}/cancel").status_code == 400
+    assert client.post(f"/reports/{job_id}/retry").status_code == 400
+
+    # Completed job cannot be cancelled
+    comp_job = repository.create(
+        ReportType.INVENTORY_SUMMARY,
+        date(2024, 4, 8),
+        "inventory_summary:2024-04-08",
+    )
+    repository.claim_pending_job()
+    repository.mark_completed(comp_job.id, "/tmp/reports/ok.txt")
+    assert client.post(f"/reports/{comp_job.id}/cancel").status_code == 400
+
+
+def test_estimated_completion_time_uses_average_duration(
+    client: TestClient,
+    repository: JobRepository,
+) -> None:
+    """Pending/processing jobs include estimated_completion_at based on completed job duration."""
+    from datetime import datetime, timedelta
+    from app.db import db_connection
+
+    done_job = repository.create(
+        ReportType.WEEKLY_SALES,
+        date(2024, 4, 15),
+        "weekly_sales:2024-04-15",
+    )
+    repository.claim_pending_job()
+    repository.mark_completed(done_job.id, "/tmp/reports/done.txt")
+
+    now = datetime.utcnow()
+    with db_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "UPDATE jobs SET started_at = %s, completed_at = %s WHERE id = %s;",
+                (now - timedelta(seconds=12), now, str(done_job.id)),
+            )
+
+    pending_res = client.post(
+        "/reports",
+        json={"report_type": "weekly_sales", "week_start_date": "2024-04-22"},
+    )
+    assert pending_res.status_code == 202
+    data = pending_res.json()
+    assert data["average_processing_seconds"] == pytest.approx(12.0, abs=0.1)
+    assert data["estimated_completion_at"] is not None
+
+    done_res = client.get(f"/reports/{done_job.id}")
+    assert done_res.status_code == 200
+    assert done_res.json()["estimated_completion_at"] is None

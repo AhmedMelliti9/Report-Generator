@@ -6,7 +6,7 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 from app.db import db_connection
-from app.models.job import JobStatus, ReportType
+from app.models.job import JobPriority, JobStatus, ReportType
 from app.repositories.job_repository import JobRepository
 from app.services.report_generator import ReportGenerationError
 from app.worker.worker import (
@@ -135,3 +135,53 @@ def test_startup_recovery_recovers_processing_jobs(repository: JobRepository) ->
     assert updated.status == JobStatus.PENDING
     assert updated.retry_count == 1
     assert updated.error_message == "Job stalled: worker restarted while processing"
+
+
+def test_high_priority_jobs_claimed_before_low_priority(repository: JobRepository) -> None:
+    """Worker claims high-priority jobs before normal and low-priority jobs."""
+    low_job = repository.create(
+        ReportType.WEEKLY_SALES,
+        date(2024, 5, 6),
+        "weekly_sales:2024-05-06",
+        priority=JobPriority.LOW,
+    )
+    normal_job = repository.create(
+        ReportType.INVENTORY_SUMMARY,
+        date(2024, 5, 6),
+        "inventory_summary:2024-05-06",
+        priority=JobPriority.NORMAL,
+    )
+    high_job = repository.create(
+        ReportType.CUSTOMER_BEHAVIOR,
+        date(2024, 5, 6),
+        "customer_behavior:2024-05-06",
+        priority=JobPriority.HIGH,
+    )
+
+    first = repository.claim_pending_job()
+    second = repository.claim_pending_job()
+    third = repository.claim_pending_job()
+
+    assert first is not None and first.id == high_job.id
+    assert second is not None and second.id == normal_job.id
+    assert third is not None and third.id == low_job.id
+
+
+def test_cancelled_job_not_overwritten_by_worker(repository: JobRepository) -> None:
+    """If a job is cancelled while processing, worker preserves cancelled status."""
+    job = repository.create(
+        ReportType.WEEKLY_SALES,
+        date(2024, 5, 13),
+        "weekly_sales:2024-05-13",
+    )
+
+    def cancel_mid_run(*args, **kwargs) -> str:
+        repository.cancel_job(job.id)
+        return "/tmp/reports/cancelled.txt"
+
+    with patch("app.services.report_generator.generate_report", side_effect=cancel_mid_run):
+        assert process_one_job(repository) is True
+
+    updated = repository.get_by_id(job.id)
+    assert updated is not None
+    assert updated.status == JobStatus.CANCELLED

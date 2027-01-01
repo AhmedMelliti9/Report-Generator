@@ -1,10 +1,26 @@
 """FastAPI application entrypoint."""
 
+import logging
+import threading
+
 from fastapi import FastAPI, HTTPException
 
 from app.db import verify_connection
+from app.worker.worker import run_worker
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+)
 
 app = FastAPI(title="Report Generator", version="0.1.0")
+
+
+@app.on_event("startup")
+def start_worker() -> None:
+    """Start the background worker thread on application startup."""
+    thread = threading.Thread(target=run_worker, daemon=True)
+    thread.start()
 
 
 @app.get("/health")

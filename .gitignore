@@ -8,3 +8,5 @@ venv/
 reports/
 *.log
 .DS_Store
+project.md
+plan.md

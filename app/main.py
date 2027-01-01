@@ -6,6 +6,7 @@ import threading
 from fastapi import FastAPI, HTTPException
 
 from app.db import verify_connection
+from app.routes.reports import router as reports_router
 from app.worker.worker import run_worker
 
 logging.basicConfig(
@@ -14,6 +15,7 @@ logging.basicConfig(
 )
 
 app = FastAPI(title="Report Generator", version="0.1.0")
+app.include_router(reports_router)
 
 
 @app.on_event("startup")
